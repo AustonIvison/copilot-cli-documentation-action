@@ -66,6 +66,52 @@ The workflow is a standard GitHub Actions YAML file — edit it to fit your need
 | **Branch naming** | `BRANCH=` in the commit step | Change the `docs/auto-pr-<number>` convention. |
 | **Trigger** | `on: pull_request` | Add more branches, change event types, or trigger on other events. |
 
+## Reusable Workflow
+
+This repo also provides a [reusable workflow](.github/workflows/copilot-cli-reusable.yml) that can be called from any repository in your organization — no need to copy the full workflow into every repo.
+
+### Caller Workflow Example
+
+Create `.github/workflows/auto-docs.yml` in your repository:
+
+```yaml
+name: 'Auto Documentation'
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+jobs:
+  generate-docs:
+    if: github.event.pull_request.merged == true
+    uses: AustonIvison/copilot-cli-documentation-action/.github/workflows/copilot-cli-reusable.yml@main
+    with:
+      pr-number: ${{ github.event.pull_request.number }}
+      pr-title: ${{ github.event.pull_request.title }}
+      pr-body: ${{ github.event.pull_request.body }}
+      base-ref: ${{ github.event.pull_request.base.ref }}
+    secrets:
+      COPILOT_TOKEN: ${{ secrets.COPILOT_TOKEN }}
+      GH_PAT: ${{ secrets.GH_PAT }}
+```
+
+### Inputs
+
+| Input | Required | Default | Description |
+|---|---|---|---|
+| `pr-number` | Yes | — | The pull request number |
+| `pr-title` | Yes | — | The pull request title |
+| `pr-body` | No | `''` | The pull request body/description |
+| `base-ref` | No | `main` | The base branch the PR was merged into |
+| `model` | No | `claude-opus-4.6` | The Copilot CLI model to use |
+| `docs-path` | No | `docs/changes` | Directory path for generated documentation |
+
+### Secrets
+
+Both `COPILOT_TOKEN` and `GH_PAT` must be available in the calling repository or set as [organization-level secrets](https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions#creating-secrets-for-an-organization).
+
+> **Note:** For cross-organization use, the repository containing this reusable workflow must be **public** (or the calling repo must have access granted via repository access policies).
+
 ## Example Output
 
 After merging a PR titled **"Add OAuth Support"**, the workflow creates:

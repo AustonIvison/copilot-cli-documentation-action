@@ -1,0 +1,116 @@
+name: 'Copilot Documentation (Reusable)'
+on:
+  workflow_call:
+    inputs:
+      pr-number:
+        description: 'The pull request number'
+        required: true
+        type: number
+      pr-title:
+        description: 'The pull request title'
+        required: true
+        type: string
+      pr-body:
+        description: 'The pull request body/description'
+        required: false
+        type: string
+        default: ''
+      base-ref:
+        description: 'The base branch ref the PR was merged into'
+        required: false
+        type: string
+        default: 'main'
+      model:
+        description: 'The Copilot CLI model to use'
+        required: false
+        type: string
+        default: 'claude-opus-4.6'
+      docs-path:
+        description: 'Directory path for generated documentation'
+        required: false
+        type: string
+        default: 'docs/changes'
+    secrets:
+      COPILOT_TOKEN:
+        description: 'Token for authenticating with the Copilot CLI action'
+        required: true
+      GH_PAT:
+        description: 'GitHub PAT with repo scope for creating PRs'
+        required: true
+
+jobs:
+  generate-docs:
+    permissions:
+      pull-requests: write
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: 'Checkout Repository'
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.base-ref }}
+          fetch-depth: 0
+
+      - name: 'Sanitize PR Title'
+        id: title
+        env:
+          PR_TITLE: ${{ inputs.pr-title }}
+        run: |
+          SAFE_TITLE=$(echo "$PR_TITLE" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g' | sed 's/-\+/-/g' | sed 's/^-//;s/-$//')
+          echo "safe_title=$SAFE_TITLE" >> $GITHUB_OUTPUT
+
+      - name: 'Get PR Diff'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          gh pr diff ${{ inputs.pr-number }} > pr-diff.txt
+
+      - name: 'Prepare docs directory'
+        run: mkdir -p ${{ inputs.docs-path }}
+
+      - name: 'Generate Documentation'
+        uses: austenstone/copilot-cli@main
+        with:
+          copilot-token: ${{ secrets.COPILOT_TOKEN }}
+          model: ${{ inputs.model }}
+          prompt: |
+            You are a Documentation Specialist. Generate comprehensive documentation for the changes in this Pull Request.
+            Focus on new features, architecture changes, and usage instructions.
+
+            Create a markdown file at the path: ${{ inputs.docs-path }}/${{ steps.title.outputs.safe_title }}.md
+
+            Write the documentation directly to that file. Do not output conversational text.
+
+            PR Title: ${{ inputs.pr-title }}
+
+            PR Description:
+            ${{ inputs.pr-body }}
+
+            The diff of the changes is saved in the file pr-diff.txt in the workspace root. Read that file to understand the changes.
+
+      - name: 'Commit Documentation'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email 'github-actions[bot]@users.noreply.github.com'
+
+          git add ${{ inputs.docs-path }}/
+          if git diff --staged --quiet; then
+            echo "No changes to commit."
+          else
+            BRANCH="docs/auto-pr-${{ inputs.pr-number }}"
+            git checkout -b "$BRANCH"
+            git commit -m "docs: auto-generated documentation for PR #${{ inputs.pr-number }}"
+            git push origin "$BRANCH"
+            if gh pr create \
+              --base ${{ inputs.base-ref }} \
+              --head "$BRANCH" \
+              --title "docs: auto-generated documentation for PR #${{ inputs.pr-number }}" \
+              --body "Auto-generated documentation for merged PR #${{ inputs.pr-number }}: ${{ inputs.pr-title }}"; then
+              echo "✅ Documentation PR created successfully."
+            else
+              echo "⚠️ Could not create PR automatically. Enable 'Allow GitHub Actions to create and approve pull requests' in Settings > Actions > General."
+              echo "Create the PR manually: https://github.com/${{ github.repository }}/compare/${{ inputs.base-ref }}...$BRANCH"
+            fi
+          fi
