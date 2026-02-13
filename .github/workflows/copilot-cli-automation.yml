@@ -1,0 +1,84 @@
+name: 'Copilot Automation'
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+jobs:
+  copilot:
+    if: github.event.pull_request.merged == true
+    permissions:
+      pull-requests: write
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: 'Checkout Repository'
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          fetch-depth: 0
+
+      - name: 'Sanitize PR Title'
+        id: title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          SAFE_TITLE=$(echo "$PR_TITLE" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g' | sed 's/-\+/-/g' | sed 's/^-//;s/-$//')
+          echo "safe_title=$SAFE_TITLE" >> $GITHUB_OUTPUT
+
+      - name: 'Get PR Diff'
+        id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr diff ${{ github.event.pull_request.number }} > pr-diff.txt
+
+      - name: 'Prepare docs directory'
+        run: mkdir -p docs/changes
+
+      - name: 'Generate Documentation'
+        uses: austenstone/copilot-cli@main
+        with:
+          copilot-token: ${{ secrets.COPILOT_TOKEN }}
+          model: claude-opus-4.6
+          prompt: |
+            You are a Documentation Specialist. Generate comprehensive documentation for the changes in this Pull Request.
+            Focus on new features, architecture changes, and usage instructions.
+
+            Create a markdown file at the path: docs/changes/${{ steps.title.outputs.safe_title }}.md
+
+            Write the documentation directly to that file. Do not output conversational text.
+
+            PR Title: ${{ github.event.pull_request.title }}
+
+            PR Description:
+            ${{ github.event.pull_request.body }}
+
+            The diff of the changes is saved in the file pr-diff.txt in the workspace root. Read that file to understand the changes.
+
+      - name: 'Commit Documentation'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email 'github-actions[bot]@users.noreply.github.com'
+
+          git add docs/changes/
+          if git diff --staged --quiet; then
+            echo "No changes to commit."
+          else
+            BRANCH="docs/auto-pr-${{ github.event.pull_request.number }}"
+            git checkout -b "$BRANCH"
+            git commit -m "docs: auto-generated documentation for PR #${{ github.event.pull_request.number }}"
+            git push origin "$BRANCH"
+            if gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "docs: auto-generated documentation for PR #${{ github.event.pull_request.number }}" \
+              --body "Auto-generated documentation for merged PR #${{ github.event.pull_request.number }}: ${{ github.event.pull_request.title }}"; then
+              echo "✅ Documentation PR created successfully."
+            else
+              echo "⚠️ Could not create PR automatically. Enable 'Allow GitHub Actions to create and approve pull requests' in Settings > Actions > General."
+              echo "Create the PR manually: https://github.com/${{ github.repository }}/compare/main...$BRANCH"
+            fi
+          fi
